@@ -3,6 +3,7 @@ from tkinter import ttk
 from ctypes import wintypes as W
 import numpy as np,cv2,dxcam,onnxruntime as ort
 u=C.windll.user32; C.windll.shcore.SetProcessDpiAwareness(2)
+u.SetWindowPos.argtypes=[W.HWND,W.HWND,C.c_int,C.c_int,C.c_int,C.c_int,W.UINT]
 ROOT=getattr(sys,'_MEIPASS',os.path.join(os.path.dirname(__file__),'..'))
 MODES={'Nativa da janela':None,'Qualidade':5/6,'Balanceado':2/3,'Desempenho':1/2,'Máximo':1/3}
 stop=threading.Event(); status='Parado'
@@ -30,15 +31,17 @@ def run(hwnd,mode):
     global status
     cam=None;old=None;note=''
     try:
-        s=ort.InferenceSession(os.path.join(ROOT,'models','leve.onnx'),providers=['DmlExecutionProvider','CPUExecutionProvider'])
+        so=ort.SessionOptions();so.enable_mem_pattern=False;so.execution_mode=ort.ExecutionMode.ORT_SEQUENTIAL
+        s=ort.InferenceSession(os.path.join(ROOT,'models','leve.onnx'),so,providers=['DmlExecutionProvider','CPUExecutionProvider'])
         sw,sh=u.GetSystemMetrics(0),u.GetSystemMetrics(1);cam=dxcam.create(output_color='RGB')
         if MODES[mode]: old,note=resize(hwnd,MODES[mode],sw,sh)
         cv2.namedWindow('FAU1 out',cv2.WINDOW_NORMAL);cv2.setWindowProperty('FAU1 out',cv2.WND_PROP_FULLSCREEN,1);cv2.waitKey(1)
         o=u.FindWindowW(None,'FAU1 out')
         # fora da captura, cliques atravessam, sem roubar foco
-        u.SetWindowDisplayAffinity(o,0x11)
-        u.SetWindowLongW(o,-20,u.GetWindowLongW(o,-20)|0x80000|0x20|0x8000000|8)
+        if not u.SetWindowDisplayAffinity(o,0x11): raise RuntimeError('o Windows não permitiu ocultar a saída da captura (requer Windows 10 2004+)')
+        u.SetWindowLongW(o,-20,u.GetWindowLongW(o,-20)|0x80000|0x20|0x8000000)
         u.SetLayeredWindowAttributes(o,0,255,2);u.SetForegroundWindow(hwnd)
+        u.SetWindowPos(o,-1,0,0,0,0,0x13)  # sempre acima do jogo
         n,t0=0,time.time()
         while not stop.is_set() and u.IsWindow(hwnd) and not u.GetAsyncKeyState(0x79)&0x8000:
             r=W.RECT();p=W.POINT();u.GetClientRect(hwnd,C.byref(r));u.ClientToScreen(hwnd,C.byref(p))
@@ -46,10 +49,12 @@ def run(hwnd,mode):
             f=cam.grab(region=box) if box[2]>box[0] and box[3]>box[1] else None
             if f is None: cv2.waitKey(1);continue
             h,w=f.shape[:2];k=min(sw/w,sh/h);ow,oh=int(w*k),int(h*k)
+            ai=not u.GetAsyncKeyState(0x78)&0x8000  # segurar F9 = sem IA
             t=time.perf_counter()
             y=s.run(None,{'x':f.transpose(2,0,1)[None].astype(np.float32)/255})[0][0]
             ms=(time.perf_counter()-t)*1000
-            img=cv2.resize((y.transpose(1,2,0)*255+.5).astype(np.uint8),(ow,oh))
+            out=(y.transpose(1,2,0)*255+.5).astype(np.uint8) if ai else f
+            img=cv2.resize(out,(ow,oh),interpolation=cv2.INTER_AREA if out.shape[1]>ow else cv2.INTER_CUBIC)
             img=cv2.copyMakeBorder(img,(sh-oh)//2,sh-oh-(sh-oh)//2,(sw-ow)//2,sw-ow-(sw-ow)//2,0)
             cv2.imshow('FAU1 out',img[:,:,::-1]);cv2.waitKey(1);n+=1
             if time.time()-t0>=1:
